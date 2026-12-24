@@ -15,14 +15,14 @@ layout(std430, set = 0, binding = 0) restrict readonly buffer ButterflyFactorBuf
 }; 
 
 layout(std430, set = 0, binding = 1) restrict buffer FFTBuffer {
-	vec2 data[]; // map_size x map_size x num_spectra x 2 * num_cascades
+	uint data[]; // Complex numbers packed to half precision (halves the memory bandwidth): map_size x map_size x num_spectra x 2 * num_cascades
 };
 
 layout(push_constant) restrict readonly uniform PushConstants {
 	uint cascade_index;
 };
 
-shared vec2 tile[TILE_SIZE][TILE_SIZE+1];
+shared uint tile[TILE_SIZE][TILE_SIZE+1];
 
 #define DATA_IN(id, layer)  (data[(id.z)*map_size*map_size*NUM_SPECTRA*2 + NUM_SPECTRA*map_size*map_size + (layer)*map_size*map_size + (id.y)*map_size + (id.x)])
 #define DATA_OUT(id, layer) (data[(id.z)*map_size*map_size*NUM_SPECTRA*2 +                             0 + (layer)*map_size*map_size + (id.y)*map_size + (id.x)])

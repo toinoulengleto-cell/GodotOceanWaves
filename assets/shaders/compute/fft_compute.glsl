@@ -25,7 +25,7 @@ layout(std430, set = 0, binding = 0) restrict readonly buffer ButterflyFactorBuf
 };
 
 layout(std430, set = 0, binding = 1) restrict buffer FFTBuffer {
-	vec2 data[]; // map_size x map_size x num_spectra x 2 * num_cascades
+	uint data[]; // Complex numbers packed to half precision (halves the memory bandwidth): map_size x map_size x num_spectra x 2 * num_cascades
 };
 
 layout(push_constant) restrict readonly uniform PushConstants {
@@ -54,7 +54,7 @@ void main() {
 	// early here is undefined behavior and breaks map sizes below MAX_MAP_SIZE on some GPUs/drivers.
 	const bool is_active = col < map_size;
 
-	if (is_active) ROW_SHARED(col, 0) = DATA_IN(id, spectrum);
+	if (is_active) ROW_SHARED(col, 0) = unpackHalf2x16(DATA_IN(id, spectrum));
 	for (uint stage = 0U; stage < num_stages; ++stage) {
 		barrier();
 		if (!is_active) continue;
@@ -68,5 +68,5 @@ void main() {
 		vec2 lower = ROW_SHARED(read_indices[1], buf_idx[0]);
 		ROW_SHARED(col, buf_idx[1]) = upper + mul_complex(lower, twiddle_factor);
 	}
-	if (is_active) DATA_OUT(id, spectrum) = ROW_SHARED(col, num_stages % 2);
+	if (is_active) DATA_OUT(id, spectrum) = packHalf2x16(ROW_SHARED(col, num_stages % 2));
 }

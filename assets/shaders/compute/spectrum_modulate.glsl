@@ -18,7 +18,7 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(rgba16f, set = 0, binding = 0) restrict readonly uniform image2DArray spectrum;
 
 layout(std430, set = 1, binding = 0) restrict writeonly buffer FFTBuffer {
-	vec2 data[]; // map_size x map_size x num_spectra x 2 * num_cascades
+	uint data[]; // Complex numbers packed to half precision (halves the memory bandwidth): map_size x map_size x num_spectra x 2 * num_cascades
 };
 
 layout(push_constant) restrict readonly uniform PushConstants {
@@ -49,6 +49,8 @@ float dispersion_relation(in float k) {
 	return sqrt(G*k*tanh(k*depth));
 }
 
+// Scales values up to make use of the range of half precision floats. Undone in `fft_unpack.glsl`.
+#define FFT_SCALE (256.0)
 #define FFT_DATA(id, layer) (data[(id.z)*map_size*map_size*NUM_SPECTRA*2 + (layer)*map_size*map_size + (id.y)*map_size + (id.x)])
 void main() {
 	const uint map_size = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
@@ -83,8 +85,8 @@ void main() {
 
 	// Because h repsects the complex conjugation property (i.e., the output of IFFT will be a
 	// real signal), we can pack two waves into one.
-	FFT_DATA(id, 0) = vec2(    hx.x -     hy.y,     hx.y +     hy.x);
-	FFT_DATA(id, 1) = vec2(    hz.x - dhy_dx.y,     hz.y + dhy_dx.x);
-	FFT_DATA(id, 2) = vec2(dhy_dz.x - dhx_dx.y, dhy_dz.y + dhx_dx.x);
-	FFT_DATA(id, 3) = vec2(dhz_dz.x - dhz_dx.y, dhz_dz.y + dhz_dx.x);
+	FFT_DATA(id, 0) = packHalf2x16(FFT_SCALE * vec2(    hx.x -     hy.y,     hx.y +     hy.x));
+	FFT_DATA(id, 1) = packHalf2x16(FFT_SCALE * vec2(    hz.x - dhy_dx.y,     hz.y + dhy_dx.x));
+	FFT_DATA(id, 2) = packHalf2x16(FFT_SCALE * vec2(dhy_dz.x - dhx_dx.y, dhy_dz.y + dhx_dx.x));
+	FFT_DATA(id, 3) = packHalf2x16(FFT_SCALE * vec2(dhz_dz.x - dhz_dx.y, dhz_dz.y + dhz_dx.x));
 }

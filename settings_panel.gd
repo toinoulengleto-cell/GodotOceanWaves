@@ -24,6 +24,8 @@ var main : Node3D
 var _panel : PanelContainer
 var _info : Label
 var _quality_buttons : Array[Button] = []
+var _auto_button : Button
+var _auto_report : Label
 var _cascade_rows : VBoxContainer
 var _cascade := 0
 var _info_timer := 0.0
@@ -63,6 +65,11 @@ func _ready() -> void:
 	for quality in main.QUALITY_NAMES.size():
 		_quality_buttons.push_back(_add_button(row, main.QUALITY_NAMES[quality], func(): main.apply_quality(quality)))
 
+	_auto_button = _add_button(box, 'Trouver le meilleur réglage pour 30 FPS', func(): main.auto_quality.run())
+	_auto_report = _add_label(box, '')
+	_auto_report.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_auto_report.visible = false
+
 	_add_title(box, 'Ambiance')
 	row = _add_row(box)
 	for weather in WEATHER:
@@ -93,11 +100,14 @@ func _ready() -> void:
 
 	_add_title(box, 'Avancé')
 	_map_size = _add_options(box, 'Finesse des vagues', ['128', '256', '512', '1024'], func(i : int): main.water.map_size = 128 << i)
-	_mesh_quality = _add_options(box, 'Finesse du maillage', main.QUALITY_NAMES, func(i : int): main.water.mesh_quality = i)
+	_mesh_quality = _add_options(box, 'Finesse du maillage', main.QUALITY_NAMES.slice(0, 3), func(i : int): main.water.mesh_quality = i)
 	_updates = _add_slider(box, 'Calculs par seconde (0 : max)', main.water.updates_per_second, 0.0, 60.0, 1.0, func(v : float): main.water.updates_per_second = v)
 	sync_quality()
 
 func _process(delta : float) -> void:
+	_auto_button.disabled = main.auto_quality.running
+	_auto_report.text = main.auto_quality.report
+	_auto_report.visible = not _auto_report.text.is_empty()
 	_info_timer -= delta
 	if _info_timer > 0.0 or not visible: return
 	_info_timer = 0.5

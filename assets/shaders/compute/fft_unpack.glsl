@@ -14,7 +14,7 @@ layout(rgba16f, set = 0, binding = 0) restrict writeonly uniform image2DArray di
 layout(rgba16f, set = 0, binding = 1) restrict uniform image2DArray normal_map;
 
 layout(std430, set = 1, binding = 0) restrict buffer FFTBuffer {
-	vec2 data[]; // map_size x map_size x num_spectra x 2 * num_cascades
+	uint data[]; // Complex numbers packed to half precision (halves the memory bandwidth): map_size x map_size x num_spectra x 2 * num_cascades
 };
 
 layout(push_constant) restrict readonly uniform PushConstants {
@@ -29,6 +29,7 @@ shared vec2 tile[NUM_SPECTRA][TILE_SIZE][TILE_SIZE];
 
 // Note: There is an assumption that the FFT does not transpose a second time. Thus,
 //       we access the FFT buffer at an offset of NUM_LAYERS*map_size*map_size
+#define FFT_SCALE (256.0) // Must match `spectrum_modulate.glsl`.
 #define FFT_DATA(id, layer) (data[(id.z)*map_size*map_size*NUM_SPECTRA*2 + NUM_SPECTRA*map_size*map_size + (layer)*map_size*map_size + (id).y*map_size + (id).x])
 void main() {
 	const uint map_size = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
@@ -37,8 +38,8 @@ void main() {
 	// Multiplying output of inverse FFT by below factor is equivalent to ifftshift()
 	const float sign_shift = -2*((id.x & 1) ^ (id.y & 1)) + 1; // Equivalent: (-1^id.x)(-1^id.y)
 
-	tile[id_local.z*2][id_local.y][id_local.x] = FFT_DATA(id, id_local.z*2);
-	tile[id_local.z*2 + 1][id_local.y][id_local.x] = FFT_DATA(id, id_local.z*2 + 1);
+	tile[id_local.z*2][id_local.y][id_local.x] = unpackHalf2x16(FFT_DATA(id, id_local.z*2)) / FFT_SCALE;
+	tile[id_local.z*2 + 1][id_local.y][id_local.x] = unpackHalf2x16(FFT_DATA(id, id_local.z*2 + 1)) / FFT_SCALE;
 	barrier();
 
 	// Half of all threads writes to displacement map while other half writes to normal map.
