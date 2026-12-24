@@ -21,6 +21,8 @@ void vertex() {
 	MODELVIEW_MATRIX = MODELVIEW_MATRIX * mat4(vec4(length(MODEL_MATRIX[0].xyz),0,0,0), vec4(0,length(MODEL_MATRIX[1].xyz),0,0), vec4(0,0,length(MODEL_MATRIX[2].xyz),0), vec4(0,0,0,1));
 	dissolve_factor = INSTANCE_CUSTOM.z;
 	alpha_fade = INSTANCE_CUSTOM.w;
+	// Collapse sprites that have (nearly) entirely dissolved, as they'd still cost fill rate.
+	if ((alpha_fade + dissolve_factor)*0.5 < 0.15) VERTEX = vec3(0);
 }
 
 void fragment() {

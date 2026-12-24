@@ -59,8 +59,14 @@ const EDITOR_MAX_UPDATES_PER_SECOND := 5.0
 ##       minimizes GPU time taken by it!
 @export_range(0, 60) var updates_per_second := 30.0 :
 	set(value):
-		next_update_time = next_update_time - (1.0/(updates_per_second + 1e-10) - 1.0/(value + 1e-10))
 		updates_per_second = value
+		next_update_time = time
+
+## See [member WaveGenerator.alternate_cascades].
+var alternate_cascades := false :
+	set(value):
+		alternate_cascades = value
+		if wave_generator: wave_generator.alternate_cascades = value
 
 var wave_generator : WaveGenerator :
 	set(value):
@@ -71,6 +77,7 @@ var chunks : WaterChunks
 var rng = RandomNumberGenerator.new()
 var time := 0.0
 var next_update_time := 0.0
+var last_update_time := 0.0
 
 var displacement_maps := Texture2DArrayRD.new()
 var normal_maps := Texture2DArrayRD.new()
@@ -94,13 +101,14 @@ func _process(delta : float) -> void:
 			_update_water(1.0 / EDITOR_MAX_UPDATES_PER_SECOND)
 		return
 
-	# Update waves once every 1.0/updates_per_second.
-	if updates_per_second == 0 or time >= next_update_time:
-		var target_update_delta := 1.0 / (updates_per_second + 1e-10)
-		var update_delta := delta if updates_per_second == 0 else target_update_delta + (time - next_update_time)
-		next_update_time = time + target_update_delta
-		_update_water(update_delta)
+	# Update waves once every 1.0/updates_per_second. Allowing updates to be up to half a frame early
+	# keeps them evenly spaced when the update rate is close to the frame rate.
 	time += delta
+	if updates_per_second == 0 or time + delta*0.5 >= next_update_time:
+		var interval := 1.0 / updates_per_second if updates_per_second > 0 else 0.0
+		next_update_time = maxf(next_update_time + interval, time)
+		_update_water(time - last_update_time)
+		last_update_time = time
 
 ## Replaces the single mesh shown in the editor by chunks which can be culled individually.
 func _build_chunks() -> void:
@@ -123,6 +131,7 @@ func _setup_wave_generator() -> void:
 
 	wave_generator = WaveGenerator.new()
 	wave_generator.map_size = map_size
+	wave_generator.alternate_cascades = alternate_cascades
 	wave_generator.init_gpu(maxi(2, parameters.size())) # FIXME: This is needed because my RenderContext API sucks...
 
 	displacement_maps.texture_rd_rid = RID()

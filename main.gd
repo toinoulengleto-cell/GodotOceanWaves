@@ -11,15 +11,17 @@ extends Node3D
 enum Quality { LIGHT, MEDIUM, HIGH }
 const QUALITY_NAMES := ['Léger', 'Moyen', 'Élevé']
 const QUALITY_SETTINGS := {
-	Quality.LIGHT: { map_size = 256, mesh_quality = 0, updates = 30.0, particles = 4096, volumetric_fog = false, max_pixels = 1024*576, min_scale = 0.7, msaa = Viewport.MSAA_DISABLED, max_fps = 60 },
-	Quality.MEDIUM: { map_size = 512, mesh_quality = 1, updates = 30.0, particles = 8192, volumetric_fog = false, max_pixels = 1600*900, min_scale = 0.5, msaa = Viewport.MSAA_DISABLED, max_fps = 60 },
-	Quality.HIGH: { map_size = 1024, mesh_quality = 2, updates = 50.0, particles = 32768, volumetric_fog = true, max_pixels = 0, min_scale = 1.0, msaa = Viewport.MSAA_2X, max_fps = 0 },
+	Quality.LIGHT: { map_size = 256, mesh_quality = 0, updates = 30.0, alternate = true, particles = 4096, volumetric_fog = false, max_pixels = 1024*576, min_scale = 0.7, msaa = Viewport.MSAA_DISABLED, fxaa = false, max_fps = 60 },
+	Quality.MEDIUM: { map_size = 512, mesh_quality = 1, updates = 30.0, alternate = true, particles = 8192, volumetric_fog = false, max_pixels = 1600*900, min_scale = 0.5, msaa = Viewport.MSAA_DISABLED, fxaa = true, max_fps = 30 },
+	Quality.HIGH: { map_size = 1024, mesh_quality = 2, updates = 50.0, alternate = false, particles = 32768, volumetric_fog = true, max_pixels = 0, min_scale = 1.0, msaa = Viewport.MSAA_2X, fxaa = false, max_fps = 0 },
 }
-const LOW_FPS := 54.0             # Lower the 3D resolution below this...
-const STABLE_FPS := 58.0          # ...and try raising it again above this.
-const RENDER_SCALE_STEP := 0.1
+# The 3D resolution is adapted based on the FPS relative to the target (`max_fps`).
+const LOW_FPS := 0.93             # Lower the 3D resolution below this...
+const VERY_LOW_FPS := 0.75        # ...twice as fast below this...
+const STABLE_FPS := 0.96          # ...and try raising it again above this.
+const RENDER_SCALE_STEP := 0.1    # Relative to the maximum scale.
 const RENDER_SCALE_WARMUP := 3.0  # Seconds to ignore after a change (e.g., shader compilation).
-const RENDER_SCALE_RETRY := 20.0  # Seconds of stable FPS before trying a higher resolution.
+const RENDER_SCALE_RETRY := 15.0  # Seconds of stable FPS before trying a higher resolution.
 
 var current_quality := Quality.MEDIUM
 var settings_panel : SettingsPanel
@@ -28,9 +30,14 @@ var _max_render_scale := 1.0
 var _render_scale_warmup := 0.0
 var _render_scale_timer := 0.0
 var _stable_time := 0.0
+var _retry_time := RENDER_SCALE_RETRY
+var _was_raised := false
 
 func _ready() -> void:
 	if Engine.is_editor_hint(): return
+	# Apple's upscaler keeps the image sharper at lower 3D resolutions.
+	if RenderingServer.get_rendering_device().has_feature(RenderingDevice.SUPPORTS_METALFX_SPATIAL):
+		get_viewport().scaling_3d_mode = Viewport.SCALING_3D_MODE_METALFX_SPATIAL
 	apply_quality(Quality.MEDIUM)
 	settings_panel = SettingsPanel.new(self)
 	add_child(settings_panel)
@@ -42,6 +49,7 @@ func apply_quality(quality : Quality) -> void:
 	if water.map_size != settings.map_size: water.map_size = settings.map_size # Rebuilds the wave pipelines!
 	water.mesh_quality = settings.mesh_quality
 	water.updates_per_second = settings.updates
+	water.alternate_cascades = settings.alternate
 
 	var spray : GPUParticles3D = $Water/WaterSprayEmitter
 	spray.amount = settings.particles
@@ -51,6 +59,7 @@ func apply_quality(quality : Quality) -> void:
 	current_quality = quality
 	_reset_render_scale()
 	get_viewport().msaa_3d = settings.msaa
+	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if settings.fxaa else Viewport.SCREEN_SPACE_AA_DISABLED
 	Engine.max_fps = settings.max_fps
 	if settings_panel: settings_panel.sync_quality()
 
@@ -65,6 +74,8 @@ func _reset_render_scale() -> void:
 	_render_scale_warmup = RENDER_SCALE_WARMUP
 	_render_scale_timer = 0.0
 	_stable_time = 0.0
+	_retry_time = RENDER_SCALE_RETRY
+	_was_raised = false
 
 ## Adapts the 3D resolution once per second to hold the target FPS.
 func _update_render_scale(delta : float) -> void:
@@ -76,15 +87,19 @@ func _update_render_scale(delta : float) -> void:
 	if _render_scale_timer < 1.0: return
 	_render_scale_timer = 0.0
 
-	var fps := Engine.get_frames_per_second()
+	var fps_ratio := Engine.get_frames_per_second() / float(Engine.max_fps)
 	var scale := get_viewport().scaling_3d_scale
-	_stable_time = _stable_time + 1.0 if fps >= STABLE_FPS else 0.0
-	if fps < LOW_FPS:
-		scale = maxf(_min_render_scale, scale - RENDER_SCALE_STEP)
+	var step := _max_render_scale * RENDER_SCALE_STEP
+	_stable_time = _stable_time + 1.0 if fps_ratio >= STABLE_FPS else 0.0
+	if fps_ratio < LOW_FPS:
+		scale = maxf(_min_render_scale, scale - step * (2.0 if fps_ratio < VERY_LOW_FPS else 1.0))
+		# Wait longer before trying again if the last raise was too much, to avoid going back and forth.
+		if _was_raised: _retry_time *= 2.0
+		_was_raised = false
+	elif _stable_time >= _retry_time:
+		scale = minf(_max_render_scale, scale + step)
 		_stable_time = 0.0
-	elif _stable_time >= RENDER_SCALE_RETRY:
-		scale = minf(_max_render_scale, scale + RENDER_SCALE_STEP)
-		_stable_time = 0.0
+		_was_raised = true
 	if not is_equal_approx(scale, get_viewport().scaling_3d_scale):
 		get_viewport().scaling_3d_scale = scale
 

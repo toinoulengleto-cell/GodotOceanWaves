@@ -38,6 +38,7 @@ var spectrum_seed := Vector2i.ZERO
 var should_generate_spectrum := true
 
 var time : float
+var pending_delta := 0.0 # Time elapsed since this cascade was last updated.
 var foam_grow_rate : float
 var foam_decay_rate : float
 

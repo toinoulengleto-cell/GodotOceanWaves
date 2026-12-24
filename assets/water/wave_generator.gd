@@ -14,6 +14,11 @@ var descriptors : Dictionary
 var pass_parameters : Array[WaveCascadeParameters]
 var pass_num_cascades_remaining : int
 
+## If true, only the first cascade (largest waves) is updated every time while the others take turns.
+## This has a lower and constant cost per frame.
+var alternate_cascades := false
+var _next_alternate := 0
+
 func init_gpu(num_cascades : int) -> void:
 	# --- DEVICE/SHADER CREATION ---
 	if not context: context = RenderingContext.create(RenderingServer.get_rendering_device())
@@ -91,6 +96,9 @@ func _update(compute_list : int, cascade_index : int, parameters : Array[WaveCas
 ## previous invocation that have not been processed yet will be updated.
 func update(delta : float, parameters : Array[WaveCascadeParameters]) -> void:
 	assert(parameters.size() != 0)
+	if alternate_cascades and context:
+		_update_alternating(delta, parameters)
+		return
 	if not context:
 		init_gpu(maxi(2, len(parameters))) # FIXME: This is needed because my RenderContext API sucks...
 	elif pass_num_cascades_remaining != 0: # Update cascades from previous invocation that have yet to be processed...
@@ -101,14 +109,33 @@ func update(delta : float, parameters : Array[WaveCascadeParameters]) -> void:
 
 	# Update each cascade's parameters that rely on time delta
 	for i in len(parameters):
-		var params := parameters[i]
-		params.time += delta
-		# Note: The constants are used to normalize parameters between 0 and 10.
-		params.foam_grow_rate = delta * params.foam_amount*7.5
-		params.foam_decay_rate = delta * maxf(0.5, 10.0 - params.foam_amount)*1.15
+		_advance(parameters[i], delta)
 
 	pass_parameters = parameters
 	pass_num_cascades_remaining = len(parameters)
+
+func _update_alternating(delta : float, parameters : Array[WaveCascadeParameters]) -> void:
+	pass_num_cascades_remaining = 0
+	var indices := [0]
+	if len(parameters) > 1:
+		_next_alternate = _next_alternate % (len(parameters) - 1) + 1
+		indices.push_back(_next_alternate)
+
+	for params in parameters:
+		params.pending_delta += delta
+	var compute_list := context.compute_list_begin()
+	for i in indices:
+		var params : WaveCascadeParameters = parameters[i]
+		_advance(params, params.pending_delta)
+		params.pending_delta = 0.0
+		_update(compute_list, i, parameters)
+	context.compute_list_end()
+
+func _advance(params : WaveCascadeParameters, delta : float) -> void:
+	params.time += delta
+	# Note: The constants are used to normalize parameters between 0 and 10.
+	params.foam_grow_rate = delta * params.foam_amount*7.5
+	params.foam_decay_rate = delta * maxf(0.5, 10.0 - params.foam_amount)*1.15
 
 func _notification(what):
 	if what == NOTIFICATION_PREDELETE:
