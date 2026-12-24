@@ -1,28 +1,19 @@
 @tool
 extends Node3D
 
-var clipmap_tile_size := 1.0 # Not the smallest tile size, but one that reduces the amount of vertex jitter.
-var previous_tile := Vector3i.MAX
-var should_render_imgui := not Engine.is_editor_hint()
-
 @onready var viewport : Variant = Engine.get_singleton(&'EditorInterface').get_editor_viewport_3d(0) if Engine.is_editor_hint() else get_viewport()
 @onready var camera : Variant = viewport.get_camera_3d()
 @onready var water := $Water
 
-# References to various parameters (for imgui)
-@onready var _camera_fov := [camera.fov]
-@onready var _updates_per_second := [water.updates_per_second]
-@onready var _water_color := [water.water_color.r, water.water_color.g, water.water_color.b]
-@onready var _foam_color := [water.foam_color.r, water.foam_color.g, water.foam_color.b]
-@onready var _is_sea_spray_visible := [true]
-
-## Quality presets, switchable from the GUI. MEDIUM is the default, HIGH restores the original demo's
-## settings. The 3D resolution adapts between `min_scale` and `max_scale` to hold the target FPS.
+## Quality presets, switchable from the settings panel. MEDIUM is the default, HIGH restores the original demo's
+## settings. The 3D resolution is limited to `max_pixels` (0 is unlimited), whatever the window's size. It
+## can then drop down to `min_scale` times that limit to hold the target FPS.
 enum Quality { LIGHT, MEDIUM, HIGH }
+const QUALITY_NAMES := ['Léger', 'Moyen', 'Élevé']
 const QUALITY_SETTINGS := {
-	Quality.LIGHT: { map_size = 256, high_mesh = false, updates = 30.0, particles = 8192, volumetric_fog = false, min_scale = 0.5, max_scale = 0.6, msaa = Viewport.MSAA_DISABLED, max_fps = 60 },
-	Quality.MEDIUM: { map_size = 512, high_mesh = true, updates = 30.0, particles = 16384, volumetric_fog = false, min_scale = 0.6, max_scale = 1.0, msaa = Viewport.MSAA_2X, max_fps = 60 },
-	Quality.HIGH: { map_size = 1024, high_mesh = true, updates = 50.0, particles = 32768, volumetric_fog = true, min_scale = 1.0, max_scale = 1.0, msaa = Viewport.MSAA_2X, max_fps = 0 },
+	Quality.LIGHT: { map_size = 256, mesh_quality = 0, updates = 30.0, particles = 4096, volumetric_fog = false, max_pixels = 1024*576, min_scale = 0.7, msaa = Viewport.MSAA_DISABLED, max_fps = 60 },
+	Quality.MEDIUM: { map_size = 512, mesh_quality = 1, updates = 30.0, particles = 8192, volumetric_fog = false, max_pixels = 1600*900, min_scale = 0.5, msaa = Viewport.MSAA_DISABLED, max_fps = 60 },
+	Quality.HIGH: { map_size = 1024, mesh_quality = 2, updates = 50.0, particles = 32768, volumetric_fog = true, max_pixels = 0, min_scale = 1.0, msaa = Viewport.MSAA_2X, max_fps = 0 },
 }
 const LOW_FPS := 54.0             # Lower the 3D resolution below this...
 const STABLE_FPS := 58.0          # ...and try raising it again above this.
@@ -30,6 +21,8 @@ const RENDER_SCALE_STEP := 0.1
 const RENDER_SCALE_WARMUP := 3.0  # Seconds to ignore after a change (e.g., shader compilation).
 const RENDER_SCALE_RETRY := 20.0  # Seconds of stable FPS before trying a higher resolution.
 
+var current_quality := Quality.MEDIUM
+var settings_panel : SettingsPanel
 var _min_render_scale := 1.0
 var _max_render_scale := 1.0
 var _render_scale_warmup := 0.0
@@ -39,28 +32,35 @@ var _stable_time := 0.0
 func _ready() -> void:
 	if Engine.is_editor_hint(): return
 	apply_quality(Quality.MEDIUM)
+	settings_panel = SettingsPanel.new(self)
+	add_child(settings_panel)
 	get_viewport().size_changed.connect(_reset_render_scale)
+	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 
 func apply_quality(quality : Quality) -> void:
 	var settings : Dictionary = QUALITY_SETTINGS[quality]
 	if water.map_size != settings.map_size: water.map_size = settings.map_size # Rebuilds the wave pipelines!
-	water.mesh_quality = water.MeshQuality.HIGH if settings.high_mesh else water.MeshQuality.LOW
-	clipmap_tile_size = 1.0 if settings.high_mesh else 4.0
+	water.mesh_quality = settings.mesh_quality
 	water.updates_per_second = settings.updates
-	_updates_per_second[0] = settings.updates
 
 	var spray : GPUParticles3D = $Water/WaterSprayEmitter
 	spray.amount = settings.particles
 	spray.process_material.set_shader_parameter(&'num_particles', settings.particles)
 	$Environment.environment.volumetric_fog_enabled = settings.volumetric_fog
 
-	_min_render_scale = settings.min_scale
-	_max_render_scale = settings.max_scale
+	current_quality = quality
 	_reset_render_scale()
 	get_viewport().msaa_3d = settings.msaa
 	Engine.max_fps = settings.max_fps
+	if settings_panel: settings_panel.sync_quality()
 
 func _reset_render_scale() -> void:
+	var settings : Dictionary = QUALITY_SETTINGS[current_quality]
+	var window_size := get_window().size
+	_max_render_scale = 1.0
+	if settings.max_pixels > 0:
+		_max_render_scale = clampf(sqrt(float(settings.max_pixels) / maxi(1, window_size.x * window_size.y)), 0.25, 1.0)
+	_min_render_scale = maxf(0.25, _max_render_scale * settings.min_scale)
 	get_viewport().scaling_3d_scale = _max_render_scale
 	_render_scale_warmup = RENDER_SCALE_WARMUP
 	_render_scale_timer = 0.0
@@ -81,6 +81,7 @@ func _update_render_scale(delta : float) -> void:
 	_stable_time = _stable_time + 1.0 if fps >= STABLE_FPS else 0.0
 	if fps < LOW_FPS:
 		scale = maxf(_min_render_scale, scale - RENDER_SCALE_STEP)
+		_stable_time = 0.0
 	elif _stable_time >= RENDER_SCALE_RETRY:
 		scale = minf(_max_render_scale, scale + RENDER_SCALE_STEP)
 		_stable_time = 0.0
@@ -97,16 +98,13 @@ func _init() -> void:
 func _process(delta : float) -> void:
 	if not Engine.is_editor_hint():
 		_update_render_scale(delta)
-		if should_render_imgui:
-			_render_imgui()
-		camera.enable_camera_movement = not (ImGui.IsWindowHovered(ImGui.HoveredFlags_AnyWindow) or ImGui.IsAnyItemActive())
+		camera.enable_camera_movement = not settings_panel.is_mouse_over()
 
 func _physics_process(delta: float) -> void:
 	# Shift water mesh whenever player moves into a new tile.
-	var tile := (Vector3(camera.global_position.x, 0.0, camera.global_position.z) / clipmap_tile_size).ceil()
-	if not tile.is_equal_approx(previous_tile):
-		water.global_position = tile * clipmap_tile_size
-		previous_tile = tile
+	var snapped_position := Vector3(camera.global_position.x, 0.0, camera.global_position.z).snappedf(water.get_snap_size())
+	if not snapped_position.is_equal_approx(water.global_position):
+		water.global_position = snapped_position
 
 	# Vary audio samples based on total wind speed across all cascades.
 	var total_wind_speed := 0.0
@@ -117,84 +115,8 @@ func _physics_process(delta: float) -> void:
 
 func _input(event: InputEvent) -> void:
 	if event.is_action_pressed(&'toggle_imgui'):
-		should_render_imgui = not should_render_imgui
+		settings_panel.visible = not settings_panel.visible
 	elif event.is_action_pressed(&'toggle_fullscreen'):
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_WINDOWED else DisplayServer.WINDOW_MODE_WINDOWED)
 	elif event.is_action_pressed(&'ui_cancel'):
 		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
-
-func imgui_text_tooltip(title : String, tooltip : String) -> void:
-	ImGui.Text(title); if ImGui.IsItemHovered() and not tooltip.is_empty(): ImGui.SetTooltip(tooltip)
-
-func _render_imgui() -> void:
-	var fps := Engine.get_frames_per_second()
-	var mesh_quality_keys : Array = water.MeshQuality.keys()
-
-	ImGui.Begin(' ', [], ImGui.WindowFlags_AlwaysAutoResize | ImGui.WindowFlags_NoMove)
-	ImGui.SetWindowPos(Vector2(20, 20))
-	ImGui.SeparatorText('OceanWaves')
-	ImGui.Text('FPS:                %d (%s)' % [fps, '%.2fms' % (1.0 / fps*1e3)])
-	imgui_text_tooltip('Quality Preset:    ', 'Light: fastest.\nMedium: default, twice the detail of Light.\nHigh: original settings, needs a powerful GPU.'); ImGui.SameLine()
-	if ImGui.Button('Light'): apply_quality(Quality.LIGHT)
-	ImGui.SameLine()
-	if ImGui.Button('Medium'): apply_quality(Quality.MEDIUM)
-	ImGui.SameLine()
-	if ImGui.Button('High'): apply_quality(Quality.HIGH)
-	ImGui.Text('3D Resolution:      %d%%' % roundi(get_viewport().scaling_3d_scale * 100.0))
-	ImGui.Text('Enable Sea Spray:  '); ImGui.SameLine(); if ImGui.Checkbox('##sea_spray_checkbox', _is_sea_spray_visible): $Water/WaterSprayEmitter.visible = _is_sea_spray_visible[0]
-	imgui_text_tooltip('Wave Resolution:   ', 'The resolution of the displacement/normal maps used for each wave cascade.\nThis is also the FFT input size.'); ImGui.SameLine()
-	if ImGui.BeginCombo('##resolution', '%dx%d' % [water.map_size, water.map_size]):
-		for resolution in [128, 256, 512, 1024]:
-			if ImGui.Selectable('%dx%d' % [resolution, resolution]):
-				water.map_size = resolution
-		ImGui.EndCombo()
-	ImGui.Text('Wave Mesh Quality: '); ImGui.SameLine();
-	if ImGui.BeginCombo('##mesh_quality', '%s' % mesh_quality_keys[water.mesh_quality].capitalize()):
-		for mesh_quality in len(water.MeshQuality):
-			if ImGui.Selectable('%s' % mesh_quality_keys[mesh_quality].capitalize()):
-				water.mesh_quality = mesh_quality
-				clipmap_tile_size = 1.0 if mesh_quality == water.MeshQuality.HIGH else 4.0
-		ImGui.EndCombo()
-	imgui_text_tooltip('Updates per Second:', 'Denotes how many times wave spectrums will be updated per second.\n(0 is uncapped)'); ImGui.SameLine(); if ImGui.SliderFloat('##update_rate', _updates_per_second, 0, 60): water.updates_per_second = _updates_per_second[0]
-	ImGui.Text('Water Color:       '); ImGui.SameLine(); if ImGui.ColorButtonEx('##water_color_button', water.water_color, ImGui.ColorEditFlags_Float, Vector2(ImGui.GetColumnWidth(), ImGui.GetFrameHeight())): ImGui.OpenPopup('water_color_picker')
-	if ImGui.BeginPopup('water_color_picker'):
-		if ImGui.ColorPicker3('##water_color_picker', _water_color, ImGui.ColorEditFlags_Float | ImGui.ColorEditFlags_NoSidePreview | ImGui.ColorEditFlags_DisplayRGB | ImGui.ColorEditFlags_DisplayHex):
-			water.water_color = Color(_water_color[0], _water_color[1], _water_color[2])
-		ImGui.EndPopup()
-	ImGui.Text('Foam Color:        '); ImGui.SameLine(); if ImGui.ColorButtonEx('##foam_color_button', water.foam_color, ImGui.ColorEditFlags_Float, Vector2(ImGui.GetColumnWidth(), ImGui.GetFrameHeight())): ImGui.OpenPopup('foam_color_picker')
-	if ImGui.BeginPopup('foam_color_picker'):
-		if ImGui.ColorPicker3('##foam_color_picker', _foam_color, ImGui.ColorEditFlags_Float | ImGui.ColorEditFlags_NoSidePreview | ImGui.ColorEditFlags_DisplayRGB | ImGui.ColorEditFlags_DisplayHex):
-			water.foam_color = Color(_foam_color[0], _foam_color[1], _foam_color[2])
-		ImGui.EndPopup()
-
-	ImGui.SeparatorText('Wave Parameters')
-	if ImGui.BeginTabBar('##cascades'):
-		for i in len(water.parameters):
-			var params : WaveCascadeParameters = water.parameters[i]
-			if ImGui.BeginTabItem('Cascade %d' % (i + 1)):
-				imgui_text_tooltip('Tile Length:       ', 'Denotes the distance the cascade\'s tile should cover (in meters).'); ImGui.SameLine(); if ImGui.InputFloat2('##tile_length', params._tile_length): params.tile_length = Vector2(params._tile_length[0], params._tile_length[1])
-				imgui_text_tooltip('Displacement Scale:', ''); ImGui.SameLine(); if ImGui.SliderFloat('##displacement_scale', params._displacement_scale, 0, 2): params.displacement_scale = params._displacement_scale[0]
-				imgui_text_tooltip('Normal Scale:      ', ''); ImGui.SameLine(); if ImGui.SliderFloat('##normal_scale', params._normal_scale, 0, 2): params.normal_scale = params._normal_scale[0]
-				ImGui.Dummy(Vector2(0,0)); ImGui.Separator(); ImGui.Dummy(Vector2(0,0))
-				imgui_text_tooltip('Wind Speed:        ', 'Denotes the average wind speed above the water (in meters per second).\nIncreasing makes waves steeper and more \'chaotic\'.'); ImGui.SameLine(); if ImGui.DragFloat('##wind_speed', params._wind_speed): params.wind_speed = params._wind_speed[0]
-				imgui_text_tooltip('Wind Direction:    ', ''); ImGui.SameLine(); if ImGui.SliderAngle('##wind_direction', params._wind_direction): params.wind_direction = rad_to_deg(params._wind_direction[0])
-				imgui_text_tooltip('Fetch Length:      ', 'Denotes the distance from shoreline (in kilometers).\nIncreasing makes waves steeper, but reduces their \'choppiness\'.'); ImGui.SameLine(); if ImGui.DragFloat('##fetch_length', params._fetch_length): params.fetch_length = params._fetch_length[0]
-				imgui_text_tooltip('Swell:             ', 'Modifies waves to clump in a more elongated, parallel manner.'); ImGui.SameLine(); if ImGui.SliderFloat('##swell', params._swell, 0, 2): params.swell = params._swell[0]
-				imgui_text_tooltip('Spread:            ', 'Modifies how much wind and swell affect the direction of the waves.'); ImGui.SameLine(); if ImGui.SliderFloat('##spread', params._spread, 0, 1): params.spread = params._spread[0]
-				imgui_text_tooltip('Detail:            ', 'Modifies the attenuation of high frequency waves.'); ImGui.SameLine(); if ImGui.SliderFloat('##detail', params._detail, 0, 1): params.detail = params._detail[0]
-				ImGui.Dummy(Vector2(0,0)); ImGui.Separator(); ImGui.Dummy(Vector2(0,0))
-				imgui_text_tooltip('Whitecap:          ', 'Modifies how steep a wave needs to be before foam can accumulate.'); ImGui.SameLine(); if ImGui.SliderFloat('##white_cap', params._whitecap, 0, 2): params.whitecap = params._whitecap[0]
-				imgui_text_tooltip('Foam Amount:       ', ''); ImGui.SameLine(); if ImGui.SliderFloat('##foam_amount', params._foam_amount, 0, 10): params.foam_amount = params._foam_amount[0]
-				ImGui.EndTabItem()
-		ImGui.EndTabBar()
-
-	ImGui.SeparatorText('Camera')
-	ImGui.Text('Camera Position:    %+.2v' % camera.global_position)
-	ImGui.Text('Camera FOV:        '); ImGui.SameLine(); if ImGui.SliderFloat('##fov_float', _camera_fov, 20, 170): camera.fov = _camera_fov[0]
-
-	ImGui.Dummy(Vector2(0,0)); ImGui.Separator(); ImGui.Dummy(Vector2(0,0))
-	ImGui.PushStyleColor(ImGui.Col_Text, Color.WEB_GRAY);
-	ImGui.Text('Press %s-H to toggle GUI visibility!' % ['Cmd' if OS.get_name() == 'macOS' else 'Ctrl']);
-	ImGui.Text('Press %s-F to toggle fullscreen!' % ['Cmd' if OS.get_name() == 'macOS' else 'Ctrl']);
-	ImGui.PopStyleColor()
-	ImGui.End()

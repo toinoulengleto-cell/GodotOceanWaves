@@ -1,12 +1,21 @@
+#[versions]
+size_128 = "#define MAX_MAP_SIZE (128U)";
+size_256 = "#define MAX_MAP_SIZE (256U)";
+size_512 = "#define MAX_MAP_SIZE (512U)";
+size_1024 = "#define MAX_MAP_SIZE (1024U)";
+
 #[compute]
 #version 460
+
+#VERSION_DEFINES
+
 /** 
  * A coalesced decimation-in-time Stockham FFT kernel. 
  * Source: http://wwwa.pikara.ne.jp/okojisan/otfft-en/stockham3.html
  */
 
 #define PI           (3.141592653589793)
-#define MAX_MAP_SIZE (1024U)
+// MAX_MAP_SIZE is defined by the shader version, so that no invocations are wasted.
 #define NUM_SPECTRA  (4U)
 
 layout(local_size_x = MAX_MAP_SIZE, local_size_y = 1, local_size_z = 1) in;

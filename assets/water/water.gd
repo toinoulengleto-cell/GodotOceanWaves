@@ -8,7 +8,10 @@ const SPRAY_MAT := preload('res://assets/water/mat_spray.tres')
 const WATER_MESH_HIGH := preload('res://assets/water/clipmap_high.obj')
 const WATER_MESH_LOW := preload('res://assets/water/clipmap_low.obj')
 
-enum MeshQuality { LOW, HIGH }
+enum MeshQuality { LOW, MEDIUM, HIGH }
+
+## Size of the water surface's smallest cells (in meters) in-game.
+const CELL_SIZES := { MeshQuality.LOW: 1.0, MeshQuality.MEDIUM: 0.5, MeshQuality.HIGH: 0.25 }
 
 ## Cap on simulation updates per second inside the editor, to keep it responsive.
 const EDITOR_MAX_UPDATES_PER_SECOND := 5.0
@@ -46,7 +49,10 @@ const EDITOR_MAX_UPDATES_PER_SECOND := 5.0
 @export var mesh_quality := MeshQuality.LOW :
 	set(value):
 		mesh_quality = value
-		mesh = WATER_MESH_HIGH if mesh_quality == MeshQuality.HIGH else WATER_MESH_LOW
+		if Engine.is_editor_hint():
+			mesh = WATER_MESH_HIGH if mesh_quality == MeshQuality.HIGH else WATER_MESH_LOW
+		elif is_node_ready():
+			_build_chunks()
 
 ## How many times the wave simulation should update per second.
 ## Note: This doesn't reduce the frame stutter caused by FFT calculation, only
@@ -61,6 +67,7 @@ var wave_generator : WaveGenerator :
 		if wave_generator: wave_generator.queue_free()
 		wave_generator = value
 		add_child(wave_generator)
+var chunks : WaterChunks
 var rng = RandomNumberGenerator.new()
 var time := 0.0
 var next_update_time := 0.0
@@ -72,7 +79,10 @@ func _init() -> void:
 	rng.set_seed(1234) # This seed gives big waves!
 
 func _ready() -> void:
-	mesh_quality = mesh_quality # Applies the matching mesh, whichever one the scene was saved with.
+	if Engine.is_editor_hint():
+		mesh_quality = mesh_quality # Applies the matching mesh, whichever one the scene was saved with.
+	else:
+		_build_chunks()
 	RenderingServer.global_shader_parameter_set(&'water_color', water_color.srgb_to_linear())
 	RenderingServer.global_shader_parameter_set(&'foam_color', foam_color.srgb_to_linear())
 
@@ -91,6 +101,20 @@ func _process(delta : float) -> void:
 		next_update_time = time + target_update_delta
 		_update_water(update_delta)
 	time += delta
+
+## Replaces the single mesh shown in the editor by chunks which can be culled individually.
+func _build_chunks() -> void:
+	mesh = null
+	if not chunks:
+		chunks = WaterChunks.new()
+		add_child(chunks)
+	chunks.build(CELL_SIZES[mesh_quality], self)
+
+## Returns the grid size which the water should be snapped to when following the camera, so that
+## vertices always land on the same positions.
+func get_snap_size() -> float:
+	if Engine.is_editor_hint(): return 1.0 if mesh_quality == MeshQuality.HIGH else 4.0
+	return WaterChunks.get_coarsest_cell_size(CELL_SIZES[mesh_quality])
 
 func _setup_wave_generator() -> void:
 	if parameters.size() <= 0: return

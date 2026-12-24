@@ -53,12 +53,13 @@ func compute_list_end() -> void: device.compute_list_end()
 func compute_list_add_barrier(compute_list : int) -> void: device.compute_list_add_barrier(compute_list)
 
 # --- HELPER FUNCTIONS ---
-func load_shader(path : String) -> RID:
-	if not shader_cache.has(path):
+func load_shader(path : String, version := &'') -> RID:
+	var key := path + version
+	if not shader_cache.has(key):
 		var shader_file := load(path)
-		var shader_spirv : RDShaderSPIRV = shader_file.get_spirv()
-		shader_cache[path] = deletion_queue.push(device.shader_create_from_spirv(shader_spirv))
-	return shader_cache[path]
+		var shader_spirv : RDShaderSPIRV = shader_file.get_spirv(version)
+		shader_cache[key] = deletion_queue.push(device.shader_create_from_spirv(shader_spirv))
+	return shader_cache[key]
 
 func create_storage_buffer(size : int, data : PackedByteArray=[], usage:=0) -> Descriptor:
 	if size > len(data):

@@ -20,7 +20,7 @@ func init_gpu(num_cascades : int) -> void:
 	var spectrum_compute_shader := context.load_shader('./assets/shaders/compute/spectrum_compute.glsl')
 	var fft_butterfly_shader := context.load_shader('./assets/shaders/compute/fft_butterfly.glsl')
 	var spectrum_modulate_shader := context.load_shader('./assets/shaders/compute/spectrum_modulate.glsl')
-	var fft_compute_shader := context.load_shader('./assets/shaders/compute/fft_compute.glsl')
+	var fft_compute_shader := context.load_shader('./assets/shaders/compute/fft_compute.glsl', StringName('size_%d' % map_size)) # One version per map size.
 	var transpose_shader := context.load_shader('./assets/shaders/compute/transpose.glsl')
 	var fft_unpack_shader := context.load_shader('./assets/shaders/compute/fft_unpack.glsl')
 
