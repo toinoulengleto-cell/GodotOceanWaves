@@ -16,6 +16,34 @@ var should_render_imgui := not Engine.is_editor_hint()
 @onready var _foam_color := [water.foam_color.r, water.foam_color.g, water.foam_color.b]
 @onready var _is_sea_spray_visible := [true]
 
+## Quality presets, switchable from the GUI. LIGHT targets laptops (e.g., MacBook Air M1), HIGH
+## restores the original demo's settings.
+enum Quality { LIGHT, HIGH }
+const QUALITY_SETTINGS := {
+	Quality.LIGHT: { map_size = 256, high_mesh = false, updates = 30.0, particles = 8192, volumetric_fog = false, render_scale = 0.6, msaa = Viewport.MSAA_DISABLED, max_fps = 60 },
+	Quality.HIGH: { map_size = 1024, high_mesh = true, updates = 50.0, particles = 32768, volumetric_fog = true, render_scale = 1.0, msaa = Viewport.MSAA_2X, max_fps = 0 },
+}
+
+func _ready() -> void:
+	if not Engine.is_editor_hint(): apply_quality(Quality.LIGHT)
+
+func apply_quality(quality : Quality) -> void:
+	var settings : Dictionary = QUALITY_SETTINGS[quality]
+	if water.map_size != settings.map_size: water.map_size = settings.map_size # Rebuilds the wave pipelines!
+	water.mesh_quality = water.MeshQuality.HIGH if settings.high_mesh else water.MeshQuality.LOW
+	clipmap_tile_size = 1.0 if settings.high_mesh else 4.0
+	water.updates_per_second = settings.updates
+	_updates_per_second[0] = settings.updates
+
+	var spray : GPUParticles3D = $Water/WaterSprayEmitter
+	spray.amount = settings.particles
+	spray.process_material.set_shader_parameter(&'num_particles', settings.particles)
+	$Environment.environment.volumetric_fog_enabled = settings.volumetric_fog
+
+	get_viewport().scaling_3d_scale = settings.render_scale
+	get_viewport().msaa_3d = settings.msaa
+	Engine.max_fps = settings.max_fps
+
 func _init() -> void:
 	if Engine.is_editor_hint(): return
 	if DisplayServer.window_get_vsync_mode() == DisplayServer.VSYNC_ENABLED:
@@ -62,6 +90,10 @@ func _render_imgui() -> void:
 	ImGui.SetWindowPos(Vector2(20, 20))
 	ImGui.SeparatorText('OceanWaves')
 	ImGui.Text('FPS:                %d (%s)' % [fps, '%.2fms' % (1.0 / fps*1e3)])
+	imgui_text_tooltip('Quality Preset:    ', 'Light: for laptops.\nHigh: original settings, needs a powerful GPU.'); ImGui.SameLine()
+	if ImGui.Button('Light'): apply_quality(Quality.LIGHT)
+	ImGui.SameLine()
+	if ImGui.Button('High'): apply_quality(Quality.HIGH)
 	ImGui.Text('Enable Sea Spray:  '); ImGui.SameLine(); if ImGui.Checkbox('##sea_spray_checkbox', _is_sea_spray_visible): $Water/WaterSprayEmitter.visible = _is_sea_spray_visible[0]
 	imgui_text_tooltip('Wave Resolution:   ', 'The resolution of the displacement/normal maps used for each wave cascade.\nThis is also the FFT input size.'); ImGui.SameLine()
 	if ImGui.BeginCombo('##resolution', '%dx%d' % [water.map_size, water.map_size]):

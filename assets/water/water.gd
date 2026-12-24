@@ -10,6 +10,9 @@ const WATER_MESH_LOW := preload('res://assets/water/clipmap_low.obj')
 
 enum MeshQuality { LOW, HIGH }
 
+## Cap on simulation updates per second inside the editor, to keep it responsive.
+const EDITOR_MAX_UPDATES_PER_SECOND := 5.0
+
 @export_group('Wave Parameters')
 @export_color_no_alpha var water_color : Color = Color(0.1, 0.15, 0.18) :
 	set(value): water_color = value; RenderingServer.global_shader_parameter_set(&'water_color', water_color.srgb_to_linear())
@@ -35,12 +38,12 @@ enum MeshQuality { LOW, HIGH }
 		_update_scales_uniform()
 
 @export_group('Performance Parameters')
-@export_enum('128x128:128', '256x256:256', '512x512:512', '1024x1024:1024') var map_size := 1024 :
+@export_enum('128x128:128', '256x256:256', '512x512:512', '1024x1024:1024') var map_size := 256 :
 	set(value):
 		map_size = value
 		_setup_wave_generator()
 
-@export var mesh_quality := MeshQuality.HIGH :
+@export var mesh_quality := MeshQuality.LOW :
 	set(value):
 		mesh_quality = value
 		mesh = WATER_MESH_HIGH if mesh_quality == MeshQuality.HIGH else WATER_MESH_LOW
@@ -48,7 +51,7 @@ enum MeshQuality { LOW, HIGH }
 ## How many times the wave simulation should update per second.
 ## Note: This doesn't reduce the frame stutter caused by FFT calculation, only
 ##       minimizes GPU time taken by it!
-@export_range(0, 60) var updates_per_second := 50.0 :
+@export_range(0, 60) var updates_per_second := 30.0 :
 	set(value):
 		next_update_time = next_update_time - (1.0/(updates_per_second + 1e-10) - 1.0/(value + 1e-10))
 		updates_per_second = value
@@ -69,10 +72,18 @@ func _init() -> void:
 	rng.set_seed(1234) # This seed gives big waves!
 
 func _ready() -> void:
+	mesh_quality = mesh_quality # Applies the matching mesh, whichever one the scene was saved with.
 	RenderingServer.global_shader_parameter_set(&'water_color', water_color.srgb_to_linear())
 	RenderingServer.global_shader_parameter_set(&'foam_color', foam_color.srgb_to_linear())
 
 func _process(delta : float) -> void:
+	if Engine.is_editor_hint():
+		time += delta
+		if time >= next_update_time:
+			next_update_time = time + 1.0 / EDITOR_MAX_UPDATES_PER_SECOND
+			_update_water(1.0 / EDITOR_MAX_UPDATES_PER_SECOND)
+		return
+
 	# Update waves once every 1.0/updates_per_second.
 	if updates_per_second == 0 or time >= next_update_time:
 		var target_update_delta := 1.0 / (updates_per_second + 1e-10)

@@ -41,11 +41,14 @@ void main() {
 	const uint col = id.x;
 	const uint spectrum = gl_GlobalInvocationID.z; // The spectrum in the buffer to perform FFT on.
 	
-	if (gl_LocalInvocationID.x >= map_size) return;
+	// Invocations beyond the map size do no work, but must still reach every barrier: returning
+	// early here is undefined behavior and breaks map sizes below MAX_MAP_SIZE on some GPUs/drivers.
+	const bool is_active = col < map_size;
 
-	ROW_SHARED(col, 0) = DATA_IN(id, spectrum);
+	if (is_active) ROW_SHARED(col, 0) = DATA_IN(id, spectrum);
 	for (uint stage = 0U; stage < num_stages; ++stage) {
 		barrier();
+		if (!is_active) continue;
 		uvec2 buf_idx = uvec2(stage % 2, (stage + 1) % 2); // x=read index, y=write index
 		vec4 butterfly_data = BUTTERFLY(col, stage);
 
@@ -56,5 +59,5 @@ void main() {
 		vec2 lower = ROW_SHARED(read_indices[1], buf_idx[0]);
 		ROW_SHARED(col, buf_idx[1]) = upper + mul_complex(lower, twiddle_factor);
 	}
-	DATA_OUT(id, spectrum) = ROW_SHARED(col, num_stages % 2);
+	if (is_active) DATA_OUT(id, spectrum) = ROW_SHARED(col, num_stages % 2);
 }
