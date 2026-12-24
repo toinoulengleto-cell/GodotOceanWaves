@@ -65,13 +65,15 @@ vec4 texture_bicubic(in sampler2DArray sampler, in vec3 uvw) {
 	vec4 h = (vec4(wx.yw, wy.yw) / g + vec2(-1.5, 0.5).xyxy + floor(uvw.xy).xxyy)*dims_inv.xxyy;
 	vec2 w = g.xz / (g.xz + g.yw);
     return mix(
-		mix(texture(sampler, vec3(h.yw, uvw.z)), texture(sampler, vec3(h.xw, uvw.z)), w.x),
-		mix(texture(sampler, vec3(h.yz, uvw.z)), texture(sampler, vec3(h.xz, uvw.z)), w.x), w.y); 
+		mix(textureLod(sampler, vec3(h.yw, uvw.z), 0.0), textureLod(sampler, vec3(h.xw, uvw.z), 0.0), w.x),
+		mix(textureLod(sampler, vec3(h.yz, uvw.z), 0.0), textureLod(sampler, vec3(h.xz, uvw.z), 0.0), w.x), w.y); 
 }
 
 void fragment() {
 	float map_size = float(textureSize(normals, 0).x);
 	float dist = length(VERTEX.xz);
+	vec2 uv_footprint = fwidth(UV);
+	float pixel_size = max(uv_footprint.x, uv_footprint.y); // Size of a screen pixel (in meters)
 	// Read foam and normal information from normal maps.
 	vec3 gradient = vec3(0);
 	for (uint i = 0U; i < num_cascades; ++i) {
@@ -80,7 +82,12 @@ void fragment() {
 		float ppm = map_size * min(scales.x, scales.y); // Pixels per meter
 		// Mix between bicubic and bilinear filtering depending on the world space pixels per meter.
 		// This is dependent on the tile size as well as displacement/normal map resolution.
-		gradient += mix(texture_bicubic(normals, coords), texture(normals, coords), min(1.0, ppm*0.1)).xyw * vec3(scales.ww, 1.0);
+		// Bicubic filtering also fades out once texels are smaller than screen pixels, and is skipped
+		// entirely when it wouldn't contribute.
+		float bilinear_weight = min(1.0, max(ppm*0.1, smoothstep(0.5, 1.0, pixel_size*ppm)));
+		vec4 data = textureLod(normals, coords, 0.0);
+		if (bilinear_weight < 1.0) data = mix(texture_bicubic(normals, coords), data, bilinear_weight);
+		gradient += data.xyw * vec3(scales.ww, 1.0);
 	}
 		
 	foam_factor = smoothstep(0.0, 1.0, gradient.z*0.75) * exp(-dist*0.0075);

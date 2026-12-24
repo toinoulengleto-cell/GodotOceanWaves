@@ -16,16 +16,30 @@ var should_render_imgui := not Engine.is_editor_hint()
 @onready var _foam_color := [water.foam_color.r, water.foam_color.g, water.foam_color.b]
 @onready var _is_sea_spray_visible := [true]
 
-## Quality presets, switchable from the GUI. LIGHT targets laptops (e.g., MacBook Air M1), HIGH
-## restores the original demo's settings.
-enum Quality { LIGHT, HIGH }
+## Quality presets, switchable from the GUI. MEDIUM is the default, HIGH restores the original demo's
+## settings. The 3D resolution adapts between `min_scale` and `max_scale` to hold the target FPS.
+enum Quality { LIGHT, MEDIUM, HIGH }
 const QUALITY_SETTINGS := {
-	Quality.LIGHT: { map_size = 256, high_mesh = false, updates = 30.0, particles = 8192, volumetric_fog = false, render_scale = 0.6, msaa = Viewport.MSAA_DISABLED, max_fps = 60 },
-	Quality.HIGH: { map_size = 1024, high_mesh = true, updates = 50.0, particles = 32768, volumetric_fog = true, render_scale = 1.0, msaa = Viewport.MSAA_2X, max_fps = 0 },
+	Quality.LIGHT: { map_size = 256, high_mesh = false, updates = 30.0, particles = 8192, volumetric_fog = false, min_scale = 0.5, max_scale = 0.6, msaa = Viewport.MSAA_DISABLED, max_fps = 60 },
+	Quality.MEDIUM: { map_size = 512, high_mesh = true, updates = 30.0, particles = 16384, volumetric_fog = false, min_scale = 0.6, max_scale = 1.0, msaa = Viewport.MSAA_2X, max_fps = 60 },
+	Quality.HIGH: { map_size = 1024, high_mesh = true, updates = 50.0, particles = 32768, volumetric_fog = true, min_scale = 1.0, max_scale = 1.0, msaa = Viewport.MSAA_2X, max_fps = 0 },
 }
+const LOW_FPS := 54.0             # Lower the 3D resolution below this...
+const STABLE_FPS := 58.0          # ...and try raising it again above this.
+const RENDER_SCALE_STEP := 0.1
+const RENDER_SCALE_WARMUP := 3.0  # Seconds to ignore after a change (e.g., shader compilation).
+const RENDER_SCALE_RETRY := 20.0  # Seconds of stable FPS before trying a higher resolution.
+
+var _min_render_scale := 1.0
+var _max_render_scale := 1.0
+var _render_scale_warmup := 0.0
+var _render_scale_timer := 0.0
+var _stable_time := 0.0
 
 func _ready() -> void:
-	if not Engine.is_editor_hint(): apply_quality(Quality.LIGHT)
+	if Engine.is_editor_hint(): return
+	apply_quality(Quality.MEDIUM)
+	get_viewport().size_changed.connect(_reset_render_scale)
 
 func apply_quality(quality : Quality) -> void:
 	var settings : Dictionary = QUALITY_SETTINGS[quality]
@@ -40,9 +54,38 @@ func apply_quality(quality : Quality) -> void:
 	spray.process_material.set_shader_parameter(&'num_particles', settings.particles)
 	$Environment.environment.volumetric_fog_enabled = settings.volumetric_fog
 
-	get_viewport().scaling_3d_scale = settings.render_scale
+	_min_render_scale = settings.min_scale
+	_max_render_scale = settings.max_scale
+	_reset_render_scale()
 	get_viewport().msaa_3d = settings.msaa
 	Engine.max_fps = settings.max_fps
+
+func _reset_render_scale() -> void:
+	get_viewport().scaling_3d_scale = _max_render_scale
+	_render_scale_warmup = RENDER_SCALE_WARMUP
+	_render_scale_timer = 0.0
+	_stable_time = 0.0
+
+## Adapts the 3D resolution once per second to hold the target FPS.
+func _update_render_scale(delta : float) -> void:
+	if _min_render_scale == _max_render_scale: return
+	if _render_scale_warmup > 0.0:
+		_render_scale_warmup -= delta
+		return
+	_render_scale_timer += delta
+	if _render_scale_timer < 1.0: return
+	_render_scale_timer = 0.0
+
+	var fps := Engine.get_frames_per_second()
+	var scale := get_viewport().scaling_3d_scale
+	_stable_time = _stable_time + 1.0 if fps >= STABLE_FPS else 0.0
+	if fps < LOW_FPS:
+		scale = maxf(_min_render_scale, scale - RENDER_SCALE_STEP)
+	elif _stable_time >= RENDER_SCALE_RETRY:
+		scale = minf(_max_render_scale, scale + RENDER_SCALE_STEP)
+		_stable_time = 0.0
+	if not is_equal_approx(scale, get_viewport().scaling_3d_scale):
+		get_viewport().scaling_3d_scale = scale
 
 func _init() -> void:
 	if Engine.is_editor_hint(): return
@@ -53,6 +96,7 @@ func _init() -> void:
 
 func _process(delta : float) -> void:
 	if not Engine.is_editor_hint():
+		_update_render_scale(delta)
 		if should_render_imgui:
 			_render_imgui()
 		camera.enable_camera_movement = not (ImGui.IsWindowHovered(ImGui.HoveredFlags_AnyWindow) or ImGui.IsAnyItemActive())
@@ -90,10 +134,13 @@ func _render_imgui() -> void:
 	ImGui.SetWindowPos(Vector2(20, 20))
 	ImGui.SeparatorText('OceanWaves')
 	ImGui.Text('FPS:                %d (%s)' % [fps, '%.2fms' % (1.0 / fps*1e3)])
-	imgui_text_tooltip('Quality Preset:    ', 'Light: for laptops.\nHigh: original settings, needs a powerful GPU.'); ImGui.SameLine()
+	imgui_text_tooltip('Quality Preset:    ', 'Light: fastest.\nMedium: default, twice the detail of Light.\nHigh: original settings, needs a powerful GPU.'); ImGui.SameLine()
 	if ImGui.Button('Light'): apply_quality(Quality.LIGHT)
 	ImGui.SameLine()
+	if ImGui.Button('Medium'): apply_quality(Quality.MEDIUM)
+	ImGui.SameLine()
 	if ImGui.Button('High'): apply_quality(Quality.HIGH)
+	ImGui.Text('3D Resolution:      %d%%' % roundi(get_viewport().scaling_3d_scale * 100.0))
 	ImGui.Text('Enable Sea Spray:  '); ImGui.SameLine(); if ImGui.Checkbox('##sea_spray_checkbox', _is_sea_spray_visible): $Water/WaterSprayEmitter.visible = _is_sea_spray_visible[0]
 	imgui_text_tooltip('Wave Resolution:   ', 'The resolution of the displacement/normal maps used for each wave cascade.\nThis is also the FFT input size.'); ImGui.SameLine()
 	if ImGui.BeginCombo('##resolution', '%dx%d' % [water.map_size, water.map_size]):
