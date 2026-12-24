@@ -30,6 +30,7 @@ var _max_render_scale := 1.0
 var _render_scale_warmup := 0.0
 var _render_scale_timer := 0.0
 var _stable_time := 0.0
+var _last_ticks := 0
 var _retry_time := RENDER_SCALE_RETRY
 var _was_raised := false
 
@@ -72,13 +73,18 @@ func _reset_render_scale() -> void:
 	_min_render_scale = maxf(0.25, _max_render_scale * settings.min_scale)
 	get_viewport().scaling_3d_scale = _max_render_scale
 	_render_scale_warmup = RENDER_SCALE_WARMUP
+	_last_ticks = Time.get_ticks_usec()
 	_render_scale_timer = 0.0
 	_stable_time = 0.0
 	_retry_time = RENDER_SCALE_RETRY
 	_was_raised = false
 
 ## Adapts the 3D resolution once per second to hold the target FPS.
-func _update_render_scale(delta : float) -> void:
+func _update_render_scale() -> void:
+	# Uses real time, as `delta` is limited by the engine when the FPS is very low.
+	var now := Time.get_ticks_usec()
+	var delta := (now - _last_ticks) / 1e6
+	_last_ticks = now
 	if _min_render_scale == _max_render_scale: return
 	if _render_scale_warmup > 0.0:
 		_render_scale_warmup -= delta
@@ -112,7 +118,7 @@ func _init() -> void:
 
 func _process(delta : float) -> void:
 	if not Engine.is_editor_hint():
-		_update_render_scale(delta)
+		_update_render_scale()
 		camera.enable_camera_movement = not settings_panel.is_mouse_over()
 
 func _physics_process(delta: float) -> void:
